@@ -204,9 +204,13 @@ namespace HotLyric.Win32.Controls.LyricControlDrawingData
             var fillGeometry = geometries[0];
             var strokeGeometry = geometries.Count > 1 ? geometries[1] : null;
 
+            // 阴影只按整行绘制一次，且始终使用统一、较浅的阴影色，不随已唱/未唱或高亮进度变化，
+            // 避免已唱部分阴影被叠加加深、一行唱完后阴影突然变浅。
+            DrawGlow(drawingSession, fillGeometry, GetUnifiedGlowColor(colors), parameters.LowFrameRateMode);
+
             if (parameters.ProgressAnimationMode == LyricControlProgressAnimationMode.Disabled)
             {
-                DrawStatic(drawingSession, fillGeometry, strokeGeometry, colors.FillColor1, colors.StrokeColor1, colors.GlowColor1, parameters.LowFrameRateMode);
+                DrawTextOnly(drawingSession, fillGeometry, strokeGeometry, colors.FillColor1, colors.StrokeColor1);
                 return;
             }
 
@@ -216,18 +220,18 @@ namespace HotLyric.Win32.Controls.LyricControlDrawingData
 
                 if (finished || highlightX >= bounds.Right - 0.01)
                 {
-                    DrawStatic(drawingSession, fillGeometry, strokeGeometry, colors.FillColor2, colors.StrokeColor2, colors.GlowColor2, parameters.LowFrameRateMode);
+                    DrawTextOnly(drawingSession, fillGeometry, strokeGeometry, colors.FillColor2, colors.StrokeColor2);
                     return;
                 }
 
                 if (highlightX <= bounds.Left + 0.01)
                 {
-                    DrawStatic(drawingSession, fillGeometry, strokeGeometry, colors.FillColor1, colors.StrokeColor1, colors.GlowColor1, parameters.LowFrameRateMode);
+                    DrawTextOnly(drawingSession, fillGeometry, strokeGeometry, colors.FillColor1, colors.StrokeColor1);
                     return;
                 }
 
-                // 未唱部分（整行铺底）+ 已唱部分（按当前词/字的进度裁剪覆盖）
-                DrawStatic(drawingSession, fillGeometry, strokeGeometry, colors.FillColor1, colors.StrokeColor1, colors.GlowColor1, parameters.LowFrameRateMode);
+                // 未唱部分铺底 + 已唱部分裁剪覆盖（只覆盖文字本身，不再叠阴影）
+                DrawTextOnly(drawingSession, fillGeometry, strokeGeometry, colors.FillColor1, colors.StrokeColor1);
 
                 var left = bounds.Left - 100 * scale;
                 var top = bounds.Top - 100 * scale;
@@ -238,7 +242,7 @@ namespace HotLyric.Win32.Controls.LyricControlDrawingData
                 {
                     using (var layer = drawingSession.CreateLayer(1, new Rect(left, top, width, height)))
                     {
-                        DrawStatic(drawingSession, fillGeometry, strokeGeometry, colors.FillColor2, colors.StrokeColor2, colors.GlowColor2, parameters.LowFrameRateMode);
+                        DrawTextOnly(drawingSession, fillGeometry, strokeGeometry, colors.FillColor2, colors.StrokeColor2);
                     }
                 }
                 return;
@@ -248,37 +252,52 @@ namespace HotLyric.Win32.Controls.LyricControlDrawingData
             // 当前播放行静态显示为已播放配色；下一行 / 翻译行静态显示为未播放配色。
             if (parameters.IsSecondary)
             {
-                DrawStatic(drawingSession, fillGeometry, strokeGeometry, colors.FillColor1, colors.StrokeColor1, colors.GlowColor1, parameters.LowFrameRateMode);
+                DrawTextOnly(drawingSession, fillGeometry, strokeGeometry, colors.FillColor1, colors.StrokeColor1);
             }
             else
             {
-                DrawStatic(drawingSession, fillGeometry, strokeGeometry, colors.FillColor2, colors.StrokeColor2, colors.GlowColor2, parameters.LowFrameRateMode);
+                DrawTextOnly(drawingSession, fillGeometry, strokeGeometry, colors.FillColor2, colors.StrokeColor2);
             }
         }
 
-        private void DrawStatic(CanvasDrawingSession drawingSession, CanvasCachedGeometry fillGeometry, CanvasCachedGeometry? strokeGeometry, Color fillColor, Color strokeColor, Color glowColor, bool lowFrameRateMode)
+        private static Color GetUnifiedGlowColor(LyricDrawingTextColors colors)
         {
-            if (!lowFrameRateMode && glowColor.A > 0)
-            {
-                using (var commandList = new CanvasCommandList(drawingSession))
-                {
-                    using (var ds = commandList.CreateDrawingSession())
-                    {
-                        ds.DrawCachedGeometry(fillGeometry, glowColor);
-                    }
+            var c1 = colors.GlowColor1;
+            var c2 = colors.GlowColor2;
 
-                    using (var effect = new GaussianBlurEffect()
-                    {
-                        Source = commandList,
-                        BlurAmount = (float)scale / 3 * 2,
-                        Optimization = EffectOptimization.Speed,
-                    })
-                    {
-                        drawingSession.DrawImage(effect);
-                    }
+            // 取两者中更浅的一方，并收敛到约一半透明度，使阴影始终较浅
+            var lighter = c1.A <= c2.A ? c1 : c2;
+            if (lighter.A == 0) return Color.FromArgb(0, 0, 0, 0);
+
+            var alpha = (byte)Math.Max(1, Math.Min(255, (int)Math.Round(lighter.A * 0.5)));
+            return Color.FromArgb(alpha, lighter.R, lighter.G, lighter.B);
+        }
+
+        private void DrawGlow(CanvasDrawingSession drawingSession, CanvasCachedGeometry fillGeometry, Color glowColor, bool lowFrameRateMode)
+        {
+            if (lowFrameRateMode || glowColor.A == 0) return;
+
+            using (var commandList = new CanvasCommandList(drawingSession))
+            {
+                using (var ds = commandList.CreateDrawingSession())
+                {
+                    ds.DrawCachedGeometry(fillGeometry, glowColor);
+                }
+
+                using (var effect = new GaussianBlurEffect()
+                {
+                    Source = commandList,
+                    BlurAmount = (float)scale / 3 * 2,
+                    Optimization = EffectOptimization.Speed,
+                })
+                {
+                    drawingSession.DrawImage(effect);
                 }
             }
+        }
 
+        private static void DrawTextOnly(CanvasDrawingSession drawingSession, CanvasCachedGeometry fillGeometry, CanvasCachedGeometry? strokeGeometry, Color fillColor, Color strokeColor)
+        {
             drawingSession.DrawCachedGeometry(fillGeometry, fillColor);
 
             if (strokeGeometry != null)
