@@ -1,10 +1,10 @@
 ﻿using BlueFire.Toolkit.WinUI3.Text;
-using HotLyric.Win32.Controls.LyricControlDrawingData.DrawAnimations;
-using HotLyric.Win32.Utils;
+using HotLyric.Win32.Utils.LyricFiles;
 using Microsoft.Graphics.Canvas;
 using Microsoft.Graphics.Canvas.Brushes;
 using Microsoft.Graphics.Canvas.Effects;
 using Microsoft.Graphics.Canvas.Geometry;
+using Microsoft.Graphics.Canvas.Text;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -21,12 +21,16 @@ namespace HotLyric.Win32.Controls.LyricControlDrawingData
         private List<CanvasCachedGeometry> geometries;
         private Rect bounds;
 
+        // 逐字歌词（增强 LRC）的每个词/字的起止时间与在整行中的 x 范围（几何坐标）
+        private List<WordRange> wordRanges = new List<WordRange>();
+
         public LyricDrawingTextClassic(
             ICanvasResourceCreator resourceCreator,
             FormattedText formattedText,
             float strokeWidth,
             double scale,
-            LyricDrawingLineTextSizeType sizeType)
+            LyricDrawingLineTextSizeType sizeType,
+            ILyricLine? lyricLine = null)
         {
             this.resourceCreator = resourceCreator;
             StrokeWidth = strokeWidth;
@@ -44,10 +48,16 @@ namespace HotLyric.Win32.Controls.LyricControlDrawingData
                 geometry = geometry.Transform(Matrix3x2.CreateScale((float)scale));
                 bounds = geometry.ComputeStrokeBounds(strokeWidth);
 
+                var offsetX = 0f;
+                var offsetY = 0f;
+
                 if (sizeType == LyricDrawingLineTextSizeType.DrawSize)
                 {
+                    offsetX = -(float)bounds.Left;
+                    offsetY = -(float)bounds.Top;
+
                     using (var old = geometry)
-                    using (var old2 = old.Transform(Matrix3x2.CreateTranslation(-(float)bounds.Left, -(float)bounds.Top)))
+                    using (var old2 = old.Transform(Matrix3x2.CreateTranslation(offsetX, offsetY)))
                     using (var rectGeo = CanvasGeometry.CreateRectangle(resourceCreator, new Rect(0, 0, bounds.Width, bounds.Height)))
                     {
                         geometry = old2.CombineWith(
@@ -58,6 +68,8 @@ namespace HotLyric.Win32.Controls.LyricControlDrawingData
                     bounds.X = 0;
                     bounds.Y = 0;
                 }
+
+                BuildWordRanges(textLayout, offsetX, scale, lyricLine);
 
                 geometries.Add(CanvasCachedGeometry.CreateFill(geometry));
 
@@ -75,137 +87,189 @@ namespace HotLyric.Win32.Controls.LyricControlDrawingData
 
         public float StrokeWidth { get; }
 
+        private struct WordRange
+        {
+            public TimeSpan Start;
+            public TimeSpan End;
+            public double XStart;
+            public double XEnd;
+        }
+
+        /// <summary>
+        /// 构建逐字高亮范围：仅当该行带逐字时间（多个 span，或单个 span 的时间/范围不等同于整行）时启用。
+        /// 位置通过 CanvasTextLayout.GetCharacterRegions 取每个词/字的实际排版边界，与整行文本完全对齐。
+        /// </summary>
+        private void BuildWordRanges(CanvasTextLayout textLayout, float offsetX, double geometryScale, ILyricLine? lyricLine)
+        {
+            wordRanges = new List<WordRange>();
+            if (lyricLine == null) return;
+
+            IReadOnlyList<ILyricLineSpan>? spans;
+            try
+            {
+                spans = lyricLine.AllSpans;
+            }
+            catch
+            {
+                // 某些示例/装饰用途的 ILyricLine（如主题预览的 SampleLine）不实现逐字 span
+                return;
+            }
+            if (spans == null || spans.Count == 0) return;
+
+            var textLength = lyricLine.Text?.Length ?? 0;
+            if (textLength <= 0) return;
+
+            var hasWordTiming = spans.Count > 1;
+            if (!hasWordTiming)
+            {
+                var only = spans[0];
+                hasWordTiming = !(only.CharacterIndex == 0
+                    && only.CharacterLength == textLength
+                    && only.StartTime == lyricLine.StartTime
+                    && only.EndTime == lyricLine.EndTime);
+            }
+            if (!hasWordTiming) return;
+
+            foreach (var span in spans)
+            {
+                if (span == null) continue;
+                var start = Math.Clamp(span.CharacterIndex, 0, textLength);
+                var length = Math.Clamp(span.CharacterLength, 0, textLength - start);
+                if (length <= 0) continue;
+
+                CanvasTextLayoutRegion[]? regions;
+                try
+                {
+                    regions = textLayout.GetCharacterRegions(start, length);
+                }
+                catch
+                {
+                    continue;
+                }
+                if (regions == null || regions.Length == 0) continue;
+
+                var minX = double.MaxValue;
+                var maxX = double.MinValue;
+                foreach (var region in regions)
+                {
+                    var b = region.LayoutBounds;
+                    if (b.Width <= 0 && b.Height <= 0) continue;
+                    if (b.Left < minX) minX = b.Left;
+                    if (b.Right > maxX) maxX = b.Right;
+                }
+                if (maxX < minX) continue;
+
+                wordRanges.Add(new WordRange
+                {
+                    Start = span.StartTime,
+                    End = span.EndTime,
+                    XStart = minX * geometryScale + offsetX,
+                    XEnd = maxX * geometryScale + offsetX,
+                });
+            }
+
+            wordRanges.Sort((a, b) => a.Start.CompareTo(b.Start));
+        }
+
+        private double GetWordHighlightX(TimeSpan time, out bool finished)
+        {
+            finished = false;
+            if (wordRanges.Count == 0) return bounds.Left;
+
+            var x = bounds.Left;
+            foreach (var range in wordRanges)
+            {
+                if (time < range.Start) break;
+
+                if (range.End <= range.Start || time >= range.End)
+                {
+                    if (range.XEnd > x) x = range.XEnd;
+                    continue;
+                }
+
+                var p = (time - range.Start).TotalMilliseconds / (range.End - range.Start).TotalMilliseconds;
+                p = Math.Max(0, Math.Min(1, p));
+                return range.XStart + (range.XEnd - range.XStart) * p;
+            }
+
+            finished = wordRanges.All(c => time >= c.End);
+            return x;
+        }
+
         protected override void DrawCore(CanvasDrawingSession drawingSession, in LyricDrawingParameters parameters)
         {
-            var progress = parameters.PlayProgress;
-            var colors = parameters.Colors;
+            if (geometries.Count == 0) return;
 
+            var colors = parameters.Colors;
             var fillGeometry = geometries[0];
             var strokeGeometry = geometries.Count > 1 ? geometries[1] : null;
 
             if (parameters.ProgressAnimationMode == LyricControlProgressAnimationMode.Disabled)
             {
-                DrawGlow(drawingSession, fillGeometry, 0.5, colors.GlowColor1, scale, parameters.LowFrameRateMode);
-                DrawText(drawingSession, fillGeometry, strokeGeometry, colors.FillColor1, colors.StrokeColor1);
+                DrawStatic(drawingSession, fillGeometry, strokeGeometry, colors.FillColor1, colors.StrokeColor1, colors.GlowColor1, parameters.LowFrameRateMode);
+                return;
+            }
+
+            if (wordRanges.Count > 0)
+            {
+                var highlightX = GetWordHighlightX(parameters.Time, out var finished);
+
+                if (finished || highlightX >= bounds.Right - 0.01)
+                {
+                    DrawStatic(drawingSession, fillGeometry, strokeGeometry, colors.FillColor2, colors.StrokeColor2, colors.GlowColor2, parameters.LowFrameRateMode);
+                    return;
+                }
+
+                if (highlightX <= bounds.Left + 0.01)
+                {
+                    DrawStatic(drawingSession, fillGeometry, strokeGeometry, colors.FillColor1, colors.StrokeColor1, colors.GlowColor1, parameters.LowFrameRateMode);
+                    return;
+                }
+
+                // 未唱部分（整行铺底）+ 已唱部分（按当前词/字的进度裁剪覆盖）
+                DrawStatic(drawingSession, fillGeometry, strokeGeometry, colors.FillColor1, colors.StrokeColor1, colors.GlowColor1, parameters.LowFrameRateMode);
+
+                var left = bounds.Left - 100 * scale;
+                var top = bounds.Top - 100 * scale;
+                var width = highlightX - bounds.Left + 100 * scale;
+                var height = bounds.Height + 200 * scale;
+
+                if (width > 0 && height > 0)
+                {
+                    using (var layer = drawingSession.CreateLayer(1, new Rect(left, top, width, height)))
+                    {
+                        DrawStatic(drawingSession, fillGeometry, strokeGeometry, colors.FillColor2, colors.StrokeColor2, colors.GlowColor2, parameters.LowFrameRateMode);
+                    }
+                }
+                return;
+            }
+
+            // 无逐字时间的普通 LRC：取消按整行时长匀速扫过的样式。
+            // 当前播放行静态显示为已播放配色；下一行 / 翻译行静态显示为未播放配色。
+            if (parameters.IsSecondary)
+            {
+                DrawStatic(drawingSession, fillGeometry, strokeGeometry, colors.FillColor1, colors.StrokeColor1, colors.GlowColor1, parameters.LowFrameRateMode);
             }
             else
             {
-                if (progress > 0.001)
-                {
-                    var left = bounds.Left - 100 * scale;
-                    var top = bounds.Top - 100 * scale;
-                    var width = bounds.Width * progress + 100 * scale;
-                    var height = bounds.Height + 200 * scale;
-
-                    if (width > 0 && height > 0)
-                    {
-                        var sourceRect = new Rect(left, top, width, height);
-                        if (progress > 0.999)
-                        {
-                            sourceRect.Width += 100 * scale;
-                        }
-
-                        using (var layer = drawingSession.CreateLayer(1, sourceRect))
-                        {
-                            DrawGlow(drawingSession, fillGeometry, progress, colors.GlowColor2, scale, parameters.LowFrameRateMode);
-
-                            if (progress > 0.999 || parameters.LowFrameRateMode)
-                            {
-                                DrawText(drawingSession, fillGeometry, strokeGeometry, colors.FillColor2, colors.StrokeColor2);
-                            }
-                        }
-                    }
-                }
-                if (progress < 0.999)
-                {
-                    var left = bounds.Left + bounds.Width * progress;
-                    var top = bounds.Top - 100 * scale;
-                    var width = bounds.Width + 100 * scale;
-                    var height = bounds.Height + 200 * scale;
-
-                    if (width > 0 && height > 0)
-                    {
-                        var sourceRect = new Rect(left, top, width, height);
-                        if (progress < 0.001)
-                        {
-                            sourceRect.X -= 100 * scale;
-                            sourceRect.Width += 100 * scale;
-                        }
-
-                        using (var layer = drawingSession.CreateLayer(1, sourceRect))
-                        {
-                            DrawGlow(drawingSession, fillGeometry, progress, colors.GlowColor1, scale, parameters.LowFrameRateMode);
-
-                            if (progress < 0.001 || parameters.LowFrameRateMode)
-                            {
-                                DrawText(drawingSession, fillGeometry, strokeGeometry, colors.FillColor1, colors.StrokeColor1);
-                            }
-                        }
-                    }
-                }
-
-                if (!parameters.LowFrameRateMode && progress >= 0.001 && progress <= 0.999)
-                {
-                    const double GradientWidth = 3d;
-
-                    using (var holder = LyricDrawingKaraokeGradientStopsPool.Rent())
-                    {
-                        var stops = holder.Stops;
-
-                        stops[0] = new CanvasGradientStop(0, colors.FillColor2);
-                        stops[1] = new CanvasGradientStop((float)progress, colors.FillColor2);
-                        stops[2] = new CanvasGradientStop((float)Math.Min(progress + GradientWidth * scale / bounds.Width, 1), colors.FillColor1);
-                        stops[3] = new CanvasGradientStop(1, colors.FillColor1);
-
-                        using (var brush = new CanvasLinearGradientBrush(drawingSession, stops))
-                        {
-                            brush.StartPoint = new Vector2((float)bounds.Left, (float)bounds.Top);
-                            brush.EndPoint = new Vector2((float)bounds.Right, (float)bounds.Top);
-
-                            drawingSession.DrawCachedGeometry(fillGeometry, brush);
-                        }
-
-                        if (strokeGeometry != null)
-                        {
-                            stops[0].Color = colors.StrokeColor2;
-                            stops[1].Color = colors.StrokeColor2;
-                            stops[2].Color = colors.StrokeColor1;
-                            stops[3].Color = colors.StrokeColor1;
-
-                            using (var brush = new CanvasLinearGradientBrush(drawingSession, stops))
-                            {
-                                brush.StartPoint = new Vector2((float)bounds.Left, (float)bounds.Top);
-                                brush.EndPoint = new Vector2((float)bounds.Right, (float)bounds.Top);
-
-                                drawingSession.DrawCachedGeometry(strokeGeometry, brush);
-                            }
-                        }
-                    }
-                }
+                DrawStatic(drawingSession, fillGeometry, strokeGeometry, colors.FillColor2, colors.StrokeColor2, colors.GlowColor2, parameters.LowFrameRateMode);
             }
         }
 
-        private static void DrawGlow(CanvasDrawingSession drawingSession, CanvasCachedGeometry fillGeometry, double progress, Color glowColor, double scale, bool lowFrameRateMode)
+        private void DrawStatic(CanvasDrawingSession drawingSession, CanvasCachedGeometry fillGeometry, CanvasCachedGeometry? strokeGeometry, Color fillColor, Color strokeColor, Color glowColor, bool lowFrameRateMode)
         {
-            if (!lowFrameRateMode)
+            if (!lowFrameRateMode && glowColor.A > 0)
             {
-                using (var effectSource = new CanvasCommandList(drawingSession))
+                using (var commandList = new CanvasCommandList(drawingSession))
                 {
-                    using (var effectSourceDs = effectSource.CreateDrawingSession())
+                    using (var ds = commandList.CreateDrawingSession())
                     {
-                        effectSourceDs.DrawCachedGeometry(fillGeometry, glowColor);
+                        ds.DrawCachedGeometry(fillGeometry, glowColor);
                     }
-                    var bounds = effectSource.GetBounds(drawingSession);
 
                     using (var effect = new GaussianBlurEffect()
                     {
-                        Source = new Transform2DEffect()
-                        {
-                            Source = effectSource,
-                            TransformMatrix = Matrix3x2.CreateTranslation(-(float)(bounds.Width * progress), 0)
-                                * Matrix3x2.CreateScale(1.008f, 1)
-                                * Matrix3x2.CreateTranslation((float)(bounds.Width * progress), 0)
-                        },
+                        Source = commandList,
                         BlurAmount = (float)scale / 3 * 2,
                         Optimization = EffectOptimization.Speed,
                     })
@@ -214,10 +278,7 @@ namespace HotLyric.Win32.Controls.LyricControlDrawingData
                     }
                 }
             }
-        }
 
-        private static void DrawText(CanvasDrawingSession drawingSession, CanvasCachedGeometry fillGeometry, CanvasCachedGeometry? strokeGeometry, Color fillColor, Color strokeColor)
-        {
             drawingSession.DrawCachedGeometry(fillGeometry, fillColor);
 
             if (strokeGeometry != null)

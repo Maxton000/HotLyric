@@ -79,12 +79,17 @@ namespace HotLyric.Win32.Controls
                         LyricDrawingLineTextSizeType.DrawSize);
                 }
 
-                line.Draw(args.DrawingSession, new LyricDrawingParameters(0.5, 1, true, LyricControlProgressAnimationMode.Karaoke, colors));
+                line.Draw(args.DrawingSession, new LyricDrawingParameters(0.5, 1, true, LyricControlProgressAnimationMode.Karaoke, colors, TimeSpan.Zero, false));
             }
             catch (Exception ex) when (sender.Device.IsDeviceLost(ex.HResult))
             {
                 HotLyric.Win32.Utils.LogHelper.LogError(ex);
                 sender.Device.RaiseDeviceLost();
+            }
+            catch (Exception ex)
+            {
+                // 主题预览只是装饰控件，绘制异常不应让整个应用崩溃
+                HotLyric.Win32.Utils.LogHelper.LogError(ex);
             }
         }
 
@@ -137,7 +142,7 @@ namespace HotLyric.Win32.Controls
 
             public string Text { get; }
 
-            public IReadOnlyList<ILyricLineSpan> AllSpans => throw new NotImplementedException();
+            public IReadOnlyList<ILyricLineSpan> AllSpans { get; } = Array.Empty<ILyricLineSpan>();
 
             public ILyricLineSpan? GetCurrentOrNextSpan(TimeSpan time)
             {

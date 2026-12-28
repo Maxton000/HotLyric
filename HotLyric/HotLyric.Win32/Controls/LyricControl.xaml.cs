@@ -782,7 +782,7 @@ namespace HotLyric.Win32.Controls
                                         if (ActivationArgumentsHelper.RedirectMode
                                             || (clipRect.HasValue && !clipRect.Value.IsEmpty))
                                         {
-                                            drawingRemovingLine?.Draw(args.DrawingSession, new LyricDrawingParameters(1, 1 - scaleProgress, lowFrameRateMode, progressAnimationMode, colors));
+                                            drawingRemovingLine?.Draw(args.DrawingSession, new LyricDrawingParameters(1, 1 - scaleProgress, lowFrameRateMode, progressAnimationMode, colors, curTime, false));
                                         }
                                         else
                                         {
@@ -795,7 +795,7 @@ namespace HotLyric.Win32.Controls
                                             {
                                                 using (var ds = cmdList.CreateDrawingSession())
                                                 {
-                                                    drawingRemovingLine?.Draw(ds, new LyricDrawingParameters(1, 1 - scaleProgress, lowFrameRateMode, progressAnimationMode, colors));
+                                                    drawingRemovingLine?.Draw(ds, new LyricDrawingParameters(1, 1 - scaleProgress, lowFrameRateMode, progressAnimationMode, colors, curTime, false));
                                                 }
                                                 args.DrawingSession.DrawImage(effect);
                                             }
@@ -817,14 +817,14 @@ namespace HotLyric.Win32.Controls
                                     * Matrix3x2.CreateTranslation(0, (float)(drawingLine.Size.Height + lineSpace))
                                     * Matrix3x2.CreateTranslation(0, (float)(moveProgress * (drawingNextLine.Size.Height + lineSpace)));
 
-                                drawingNextLine?.Draw(args.DrawingSession, new LyricDrawingParameters(nextLinePlayProgress, 1, lowFrameRateMode, progressAnimationMode, colors));
+                                drawingNextLine?.Draw(args.DrawingSession, new LyricDrawingParameters(nextLinePlayProgress, 1, lowFrameRateMode, progressAnimationMode, colors, curTime, true));
                             }
                         }
 
                         args.DrawingSession.Transform = matrix
                             * Matrix3x2.CreateTranslation(0, (float)(moveProgress * (drawingLine.Size.Height + lineSpace)));
 
-                        drawingLine.Draw(args.DrawingSession, new LyricDrawingParameters(playProgress, scaleProgress, lowFrameRateMode, progressAnimationMode, colors));
+                        drawingLine.Draw(args.DrawingSession, new LyricDrawingParameters(playProgress, scaleProgress, lowFrameRateMode, progressAnimationMode, colors, curTime, false));
 
                     }
                     catch (Exception ex) when (sender.Device.IsDeviceLost(ex.HResult))

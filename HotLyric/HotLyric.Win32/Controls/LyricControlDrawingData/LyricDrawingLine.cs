@@ -96,7 +96,7 @@ namespace HotLyric.Win32.Controls.LyricControlDrawingData
 
                 if (Type == LyricDrawingLineType.Classic)
                 {
-                    lyricTexts.Add(new LyricDrawingTextClassic(resourceCreator, formattedText, StrokeWidth, geometryScale, TextSizeType));
+                    lyricTexts.Add(new LyricDrawingTextClassic(resourceCreator, formattedText, StrokeWidth, geometryScale, TextSizeType, LyricLine));
 
                 }
                 else
@@ -320,13 +320,17 @@ namespace HotLyric.Win32.Controls.LyricControlDrawingData
             double scaleProgress,
             bool lowFrameRateMode,
             LyricControlProgressAnimationMode progressAnimationMode,
-            LyricDrawingTextColors colors)
+            LyricDrawingTextColors colors,
+            TimeSpan time,
+            bool isSecondary)
         {
             PlayProgress = playProgress;
             ScaleProgress = scaleProgress;
             LowFrameRateMode = lowFrameRateMode;
             ProgressAnimationMode = progressAnimationMode;
             Colors = colors;
+            Time = time;
+            IsSecondary = isSecondary;
         }
 
         public double PlayProgress { get; }
@@ -338,5 +342,11 @@ namespace HotLyric.Win32.Controls.LyricControlDrawingData
         public LyricControlProgressAnimationMode ProgressAnimationMode { get; }
 
         public LyricDrawingTextColors Colors { get; }
+
+        /// <summary>当前播放时间（用于逐字歌词按每个词/字自身的时间高亮）</summary>
+        public TimeSpan Time { get; }
+
+        /// <summary>是否作为下一行/翻译行绘制（静态显示，不做逐字填充）</summary>
+        public bool IsSecondary { get; }
     }
 }

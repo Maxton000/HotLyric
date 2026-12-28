@@ -23,6 +23,7 @@ namespace HotLyric.Win32.Utils
         {
             Providers = new Dictionary<string, ILrcProvider>()
             {
+                ["AMLyrics"] = new AMLyricsLrcProvider(),
                 ["NetEase"] = new NetEaseLrcProvider(),
                 ["QQMusic"] = new QQMusicLrcProvider()
             };
@@ -111,6 +112,12 @@ namespace HotLyric.Win32.Utils
 
                 List<ILrcProvider> providers = new List<ILrcProvider>();
 
+                // 新增信息源 AMLyrics：优先按 AMLyrics 的四源降级链匹配，全部未命中时再回落到原有 NetEase / QQMusic
+                if (defaultProviderName != "AMLyrics" && Providers.TryGetValue("AMLyrics", out var amLyricsProvider))
+                {
+                    providers.Add(amLyricsProvider);
+                }
+
                 if (!string.IsNullOrEmpty(defaultProviderName) && Providers.TryGetValue(defaultProviderName, out var defaultProvider))
                 {
                     providers.Add(defaultProvider);
@@ -122,7 +129,7 @@ namespace HotLyric.Win32.Utils
 
                 foreach (var item in Providers)
                 {
-                    if (item.Key != defaultProvider?.Name)
+                    if (item.Key != defaultProvider?.Name && item.Key != "AMLyrics")
                     {
                         providers.Add(item.Value);
                     }
